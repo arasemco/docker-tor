@@ -5,14 +5,12 @@
 # s6-overlay in a single container.
 # =============================================================================
 #
-# This replaces the previous two-image design (separate "tor" and
-# "tor-privoxy" bake targets). Both processes now run in the same
-# container, each independently supervised by s6-overlay: if tor crashes,
-# s6 restarts only tor; privoxy keeps running (and just fails to reach the
-# SOCKS port until tor is back). Privoxy is toggled on/off at runtime via
-# PRIVOXY_ENABLE — see services/privoxy/run — so the same image serves
-# both "Tor only" and "Tor + Privoxy" deployments; nothing is a separate
-# build target anymore.
+# Both processes run in the same container, each independently supervised
+# by s6-overlay: if tor crashes, s6 restarts only tor; privoxy keeps
+# running (and just fails to reach the SOCKS port until tor is back).
+# Privoxy is toggled on/off at runtime via PRIVOXY_ENABLE — see
+# services/privoxy/run — so the same image serves both "Tor only" and
+# "Tor + Privoxy" deployments.
 #
 # s6-overlay: https://github.com/just-containers/s6-overlay
 # Downloaded and verified in its own "s6" build stage (see below), then
@@ -26,14 +24,13 @@
 # retries the upstream SOCKS connection per-request if Tor isn't ready
 # yet).
 #
-# Base image ref is pinned by digest and passed in from docker-bake.hcl
-# (via pinned_ref()) rather than hardcoded here — see that file's
-# ALPINE_BASE variable for the actual name:tag@digest value.
+# ALPINE_REF default matches docker-bake.hcl's ALPINE_BASE; bake overrides
+# it with pinned_ref() so releases always build from the pinned digest.
 ARG ALPINE_REF=docker.io/library/alpine:3.24.1@sha256:28bd5fe8b56d1bd048e5babf5b10710ebe0bae67db86916198a6eec434943f8b
 
-ARG TOR_VERSION=0.4.9.12-r0
+ARG TOR_VERSION=0.4.9.17-r0
 ARG NYX_VERSION=2.1.0-r6
-ARG LYREBIRD_VERSION=0.8.1-r6
+ARG LYREBIRD_VERSION=0.8.1-r7
 ARG PRIVOXY_VERSION=4.0.0-r0
 
 # s6-overlay release version and its checksums — pinned explicitly rather
@@ -57,21 +54,12 @@ ARG S6_SHA256_AARCH64=0952056ff913482163cc30e35b2e944b507ba1025d78f5becbb89367bf
 # extracted /command, /etc, /init, etc. that s6-overlay's tarballs unpack
 # into root) are copied wholesale into "base" below via COPY --from=s6.
 #
-# The noarch tarball (scripts, arch-independent) is fetched via ADD —
-# no curl needed for that half of the download, since it's the same file
-# regardless of TARGETARCH. The arch-specific binaries tarball still uses
-# curl in a RUN step: ADD's URL is resolved at Dockerfile-parse time from
-# build args and can't branch on TARGETARCH the way a shell case can, so
-# a single ADD instruction can't conditionally fetch "x86_64" vs
-# "aarch64" — only one arch is actually needed per build, and fetching
-# both unconditionally would waste bandwidth and cache on whichever one
-# isn't being built.
-#
-# Both tarballs are verified against the pinned S6_SHA256_* digests above:
-# the noarch one by ADD --checksum, the arch one by sha256sum -c in the
-# RUN step. Remote tar sources are not auto-extracted by ADD (unlike
-# local tar sources), so the tar -Jxpf extraction step below is required
-# regardless of fetch method.
+# Both tarballs go through one fetch/verify/extract path. curl rather than
+# ADD: the arch tarball's filename depends on TARGETARCH, which only a
+# shell case can branch on, so a single ADD can't cover both. Nothing is
+# extracted until both digests match the pinned S6_SHA256_* values above,
+# so a tampered or truncated download fails the build instead of being
+# unpacked and shipped.
 # =============================================================================
 FROM ${ALPINE_REF} AS s6
 
@@ -82,33 +70,34 @@ ARG S6_SHA256_AARCH64
 
 RUN apk add --no-cache curl xz
 
-ADD --checksum=sha256:${S6_SHA256_NOARCH} https://github.com/just-containers/s6-overlay/releases/download/v${S6_OVERLAY_VERSION}/s6-overlay-noarch.tar.xz /tmp/
-
 # NOTE: only amd64 and arm64 are mapped below since docker-bake.hcl's
 # PLATFORMS default is linux/amd64 only at present — extend this mapping
 # if/when PLATFORMS is widened (see s6-overlay's own README table for the
 # full TARGETARCH -> s6 arch mapping). TARGETARCH is a Buildx-provided
 # automatic build arg.
 ARG TARGETARCH
+
 RUN set -euo pipefail; \
     case "${TARGETARCH}" in \
         amd64) S6_ARCH=x86_64;  S6_SHA256="${S6_SHA256_X86_64}" ;; \
         arm64) S6_ARCH=aarch64; S6_SHA256="${S6_SHA256_AARCH64}" ;; \
         *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
     esac; \
-    cd /tmp && \
-    curl -fsSLO "https://github.com/just-containers/s6-overlay/releases/download/v${S6_OVERLAY_VERSION}/s6-overlay-${S6_ARCH}.tar.xz" && \
-    echo "${S6_SHA256}  s6-overlay-${S6_ARCH}.tar.xz" | sha256sum -c - && \
-    mkdir -p /s6-root && \
-    tar -C /s6-root -Jxpf "s6-overlay-noarch.tar.xz" && \
-    tar -C /s6-root -Jxpf "s6-overlay-${S6_ARCH}.tar.xz" && \
+    base="https://github.com/just-containers/s6-overlay/releases/download/v${S6_OVERLAY_VERSION}"; \
+    cd /tmp; \
+    curl -fsSLO "${base}/s6-overlay-noarch.tar.xz"; \
+    curl -fsSLO "${base}/s6-overlay-${S6_ARCH}.tar.xz"; \
+    echo "${S6_SHA256_NOARCH}  s6-overlay-noarch.tar.xz" | sha256sum -c -; \
+    echo "${S6_SHA256}  s6-overlay-${S6_ARCH}.tar.xz" | sha256sum -c -; \
+    mkdir -p /s6-root; \
+    tar -C /s6-root -Jxpf s6-overlay-noarch.tar.xz; \
+    tar -C /s6-root -Jxpf "s6-overlay-${S6_ARCH}.tar.xz"; \
     rm -f /tmp/*.tar.xz
 
 
 # =============================================================================
 # base — packages and both service scripts, plus s6-overlay copied in
-# wholesale from the "s6" stage above. Single stage now (no more
-# base/tor/tor-privoxy split) since there's only one final image.
+# wholesale from the "s6" stage above. This is the final image.
 # =============================================================================
 FROM ${ALPINE_REF} AS base
 
@@ -133,8 +122,11 @@ COPY --from=s6 /s6-root /
 COPY --chmod=755 services /etc/services.d
 COPY --chmod=755 cont-init.d /etc/cont-init.d
 
-ENTRYPOINT ["/init"]
-
+# Runtime defaults, declared as build args and then promoted to ENV: a
+# default can be baked with --build-arg, and is still overridable by the
+# matching env var at container start. Each service's run script documents
+# what the variables do; the two secret paths are ENV-only because they
+# name a mount point rather than a value worth baking.
 ARG TORRC_ENABLE_SOCKS=false
 ARG TORRC_ENABLE_CONTROL=false
 ARG TORRC_ENABLE_HS=false
@@ -223,12 +215,6 @@ HEALTHCHECK --interval=300s --timeout=15s --start-period=60s --start-interval=10
         exit $ok \
     '
 
-# tor/privoxy users/groups come from their respective apk packages; each
-# service's run script performs its own chown/permission-fixing as root,
-# then drops to its daemon's own user via su-exec before exec'ing —
-# staying root at the container level since both services need that step.
-#
-# TORRC_ENABLE_FIREWALL=true additionally requires the container to run
-# with the NET_ADMIN capability (e.g. `cap_add: [NET_ADMIN]` in Compose)
-# — cont-init.d/10-firewall's iptables calls fail without it, which aborts
-# container startup rather than silently running unprotected.
+# s6-overlay's /init is PID 1: it runs every cont-init.d script to
+# completion, then starts the services.d longruns.
+ENTRYPOINT ["/init"]
