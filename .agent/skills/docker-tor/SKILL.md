@@ -5,7 +5,7 @@ description: Project knowledge for the arasemco/docker-tor repo and the ghcr.io/
 
 # docker-tor
 
-A single image that runs **Tor** and, optionally, **Privoxy** in one container. Both are configured only through env vars and supervised by **s6-overlay**. There is one build target, `tor`, published as `ghcr.io/arasemco/tor:latest` and `:<TOR_VERSION>`.
+A single image that runs **Tor** and, optionally, **Privoxy** in one container. Both are configured only through env vars and supervised by **s6-overlay**. There is one build target, `tor`, published as `ghcr.io/arasemco/tor:latest` and `:<IMAGE_VERSION>`, where the image version lives in `VERSION` and is bumped per commit by `.githooks/commit-msg` from the conventional-commit type — not by `TOR_VERSION`, since the image carries several upstream packages.
 
 Full env var tables are in `references/env-vars.md`. Read that file when a question involves a specific variable.
 
@@ -67,7 +67,8 @@ The browser hardening rationale is in README "Browser hardening": WebRTC off, no
 
 ## Build, versions, CI
 
-- Build with `bash bake.sh` (sets GIT_SHA/GIT_REF), adding `--push` or `--print` as needed. Do not use `docker build` or `compose build` for releases.
+- Build with `bash bake.sh` (sets GIT_SHA/GIT_REF/IMAGE_VERSION), adding `--push` or `--print` as needed. Do not use `docker build` or `compose build` for releases.
+- **Image version:** `VERSION` at the repo root is the image tag (`latest` plus `<IMAGE_VERSION>`), bumped by the commit itself: `.githooks/commit-msg` validates the conventional subject and `.githooks/post-commit` bumps `VERSION` and amends the commit (`feat` minor, `!`/`BREAKING CHANGE:` major, other conventional types patch, merge/revert/fixup/squash none, anything else rejected). Enable with `git config core.hooksPath .githooks`; `VERSION_BUMP_SKIP=1` skips the bump. The Tor package version is the `org.torproject.version` label instead.
 - **`docker-bake.hcl` is the source of truth for versions.** The `ARG` defaults in the Dockerfile can be stale, because bake overrides them. Pinned there: the Alpine base (name, tag, digest), `TOR/NYX/LYREBIRD/PRIVOXY_VERSION` (exact apk versions such as `0.4.9.17-r0`), and `S6_OVERLAY_VERSION` with `S6_SHA256_NOARCH/X86_64/AARCH64`. When bumping s6, update all four from the release's `.sha256` files, in both bake and the Dockerfile ARG defaults.
 - The s6 stage downloads both tarballs with curl and checks them against the pinned digests with `sha256sum -c` before extracting either; a wrong digest fails the build.
 - The only platform is `linux/amd64`. The Dockerfile maps only amd64 and arm64 to s6 architectures.

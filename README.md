@@ -25,7 +25,7 @@ Built from Alpine, base image pinned by digest (see
 | Tag | Contents |
 |---|---|
 | `ghcr.io/arasemco/tor:latest` | Latest build off `main` |
-| `ghcr.io/arasemco/tor:<TOR_VERSION>` | Pinned to a specific Tor package version, e.g. `0.4.9.17-r0` |
+| `ghcr.io/arasemco/tor:<IMAGE_VERSION>` | Pinned to an image version, e.g. `1.0.0` — see [Versioning](#versioning) |
 
 One image, built from [`Tor/Dockerfile`](./Tor/Dockerfile). Tor always
 runs; Privoxy is present in every build but only actually starts when
@@ -432,7 +432,10 @@ docker inspect --format='{{index .RepoDigests 0}}' "alpine:${TAG}"
 
 `TOR_VERSION`, `NYX_VERSION`, `LYREBIRD_VERSION`, and `PRIVOXY_VERSION` in
 `docker-bake.hcl` select exact `apk` package versions at build time. Bump
-them there. To see what the pinned base currently offers:
+them there. These no longer move the image tag — see
+[Versioning](#versioning) — but the Tor version is recorded in the
+`org.torproject.version` label. To see what the pinned base currently
+offers:
 
 ```bash
 docker run --rm alpine:3.24.1 sh -c "apk update && apk policy tor nyx lyrebird privoxy"
@@ -449,6 +452,37 @@ release's `.sha256` files (in `docker-bake.hcl` and the Dockerfile `ARG`
 defaults). Both tarballs are checked against these pinned digests at
 build time, so a bad version, corrupted download or tampered release
 asset fails the build.
+
+## Versioning
+
+The image bundles Tor, Privoxy, s6-overlay and the Alpine base, so its tag
+is the image's own version, not `TOR_VERSION`. The version lives in
+`VERSION` at the repo root and is bumped by the commit being made:
+`.githooks/commit-msg` rejects a subject it cannot size, and
+`.githooks/post-commit` reads that subject, bumps `VERSION`, and folds the
+new file into the same commit with an amend. The bump has to run after the
+commit: the message does not exist yet at pre-commit, and by commit-msg the
+index has already been snapshotted.
+
+| Commit subject | Bump |
+|---|---|
+| `feat: ...` / `feat(scope): ...` | minor |
+| `<type>!: ...` or a `BREAKING CHANGE:` footer | major |
+| `fix`, `perf`, `refactor`, `docs`, `test`, `ci`, `chore`, `build`, `style` | patch |
+| `Merge ...`, `Revert ...`, `fixup! ...`, `squash! ...` | none |
+| anything else | commit rejected |
+
+Enable the hooks in a clone:
+
+```bash
+git config core.hooksPath .githooks
+```
+
+`bake.sh` and CI read `VERSION` and tag `<REGISTRY>/tor:${IMAGE_VERSION}`
+plus `latest`; the packaged Tor version moves to the
+`org.torproject.version` label. `--no-verify` skips the subject check but
+not the bump; `VERSION_BUMP_SKIP=1 git commit ...` skips the bump, leaving
+`VERSION` for you to change by hand.
 
 ## Process supervision (s6-overlay)
 

@@ -1,0 +1,63 @@
+#!/bin/sh
+# post-commit — bump the image VERSION from the commit's conventional type
+# and fold it into the same commit with an amend.
+#
+# post-commit, not pre-commit: the message does not exist yet when
+# pre-commit runs, and by commit-msg the index has already been snapshotted,
+# so a staged change there lands in the *next* commit. Amending after the
+# fact is the only point where both the message and the index are usable.
+# Every non-commit action (amend, rebase, cherry-pick) is skipped, so a
+# rewording or a replayed commit never bumps twice.
+#
+# Skip entirely with: VERSION_BUMP_SKIP=1 git commit ...
+set -eu
+
+[ "${VERSION_BUMP_SKIP:-0}" = 1 ] && exit 0
+
+root="$(git rev-parse --show-toplevel)"
+action="$(git reflog -1 --format=%gs)"
+case "$action" in
+    "commit: "* | "commit (initial): "*) ;;
+    *) exit 0 ;;
+esac
+
+subject="$(git log -1 --format=%s)"
+case "$subject" in
+    "Merge "*|"Revert "*|"fixup! "*|"squash! "*) exit 0 ;;
+esac
+
+# Only conventional subjects have a size; commit-msg rejects the rest.
+printf '%s\n' "$subject" |
+    grep -Eq '^(feat|fix|perf|refactor|docs|test|ci|chore|build|style)(\([^)]+\))?!?: .+' || exit 0
+
+message="$(git log -1 --format=%B)"
+if printf '%s\n' "$subject" | grep -Eq '^[a-z]+(\([^)]*\))?!:' ||
+   printf '%s\n' "$message" | grep -q 'BREAKING CHANGE:'; then
+    level="major"
+elif printf '%s\n' "$subject" | grep -Eq '^feat(\([^)]*\))?: '; then
+    level="minor"
+else
+    level="patch"
+fi
+
+version=$(cat "$root/VERSION")
+if ! printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+    echo "post-commit: VERSION must be major.minor.patch, got '$version'" >&2
+    exit 1
+fi
+
+major=${version%%.*}
+rest=${version#*.}
+minor=${rest%%.*}
+patch=${rest##*.}
+
+case "$level" in
+    major) major=$((major + 1)); minor=0; patch=0 ;;
+    minor) minor=$((minor + 1)); patch=0 ;;
+    patch) patch=$((patch + 1)) ;;
+esac
+
+printf '%s.%s.%s\n' "$major" "$minor" "$patch" > "$root/VERSION"
+git -C "$root" add -- VERSION
+git -C "$root" commit --amend --no-edit --no-verify >/dev/null
+echo "post-commit: image version $version -> $major.$minor.$patch ($level)"

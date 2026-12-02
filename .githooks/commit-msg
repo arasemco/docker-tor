@@ -1,0 +1,31 @@
+#!/bin/sh
+# commit-msg — enforce the conventional-commit subject that post-commit
+# reads to bump VERSION. Rejects anything it cannot size, so a typo can't
+# silently ship without a version bump.
+#
+#   feat: …                              minor
+#   <type>!: … / BREAKING CHANGE:        major
+#   fix, perf, refactor, docs, test,
+#   ci, chore, build, style              patch
+#   Merge …, Revert …, fixup!, squash!   allowed, no bump
+set -eu
+
+msg_file="${1:?commit-msg: message file}"
+
+# First non-empty, non-comment line is the subject.
+subject=$(sed -e '/^[[:space:]]*#/d' -e '/^[[:space:]]*$/d' "$msg_file" | sed -n '1p')
+
+case "$subject" in
+    "Merge "*|"Revert "*|"fixup! "*|"squash! "*) exit 0 ;;
+esac
+
+if ! printf '%s\n' "$subject" |
+    grep -Eq '^(feat|fix|perf|refactor|docs|test|ci|chore|build|style)(\([^)]+\))?!?: .+'; then
+    {
+        echo "commit-msg: '$subject'"
+        echo "commit-msg: subject must be '<type>(<scope>): <summary>' or '<type>: <summary>'"
+        echo "commit-msg: types: feat fix perf refactor docs test ci chore build style"
+        echo "commit-msg: add '!' or a BREAKING CHANGE: footer for a major bump"
+    } >&2
+    exit 1
+fi

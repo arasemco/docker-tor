@@ -95,6 +95,12 @@ variable "S6_SHA256_AARCH64"  { default = "0952056ff913482163cc30e35b2e944b507ba
 variable "GIT_SHA" { default = "unknown" }
 variable "GIT_REF" { default = "unknown" }
 
+// Image version, independent of every packaged version: the image carries
+// Tor, Privoxy, s6-overlay and the Alpine base, so tagging with
+// TOR_VERSION named it after one ingredient. VERSION is bumped per commit
+// by .githooks/commit-msg; bake.sh and CI pass it in here.
+variable "IMAGE_VERSION" { default = "dev" }
+
 // Comma-separated string, not an HCL list — env vars are always strings,
 // so this can be overridden with PLATFORMS=linux/amd64,linux/arm64 without
 // touching the file. split(",", PLATFORMS) below turns it into the list
@@ -183,9 +189,9 @@ group "default" {
 // which processes actually run, and Tor's SOCKS/control/hidden-service/
 // node-selection/bridge configuration, are runtime toggles (each
 // service's s6 run script writes its own config file from env vars at
-// container start) — not build-time variants. Tagged by TOR_VERSION
-// since Tor is the image's primary purpose; PRIVOXY_VERSION isn't part
-// of the tag but is captured in the image's labels.
+// container start) — not build-time variants. Tagged by IMAGE_VERSION,
+// with the packaged Tor version recorded in the org.torproject.version
+// label instead of in the tag.
 target "tor" {
   context    = "Tor"
   dockerfile = "Dockerfile"
@@ -205,16 +211,17 @@ target "tor" {
 
   tags = [
     "${REGISTRY}/tor:latest",
-    "${REGISTRY}/tor:${TOR_VERSION}",
+    "${REGISTRY}/tor:${IMAGE_VERSION}",
   ]
 
   labels = merge(
     TOR_LABELS,
     PRIVOXY_LABELS,
+    { "org.torproject.version" = TOR_VERSION },
     oci_labels(
       "tor",
       "Tor proxy (SOCKS5/ControlPort/Hidden Service/bridges/node selection) with an optional Privoxy HTTP front-end, both supervised by s6-overlay and toggled at runtime via env vars",
-      TOR_VERSION,
+      IMAGE_VERSION,
       ALPINE_BASE,
     )
   )

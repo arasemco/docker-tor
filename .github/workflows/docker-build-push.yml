@@ -31,6 +31,7 @@ jobs:
           shellcheck --version
           shellcheck -s bash -S warning \
             Tor/cont-init.d/* Tor/services/*/run bake.sh .github/scripts/*.sh
+          shellcheck -s sh -S warning .githooks/*
 
       # v2.12.0 predates `ADD --checksum` and stops at "invalid flag", so it
       # failed the whole file rather than one rule. Pinned by tag and index
@@ -147,6 +148,9 @@ jobs:
             echo "source_url=${source_url}"
             echo "git_sha=${GITHUB_SHA}"
             echo "git_ref=${git_ref}"
+            # Image version, bumped per commit by .githooks/commit-msg —
+            # independent of the packaged Tor version, which becomes a label.
+            echo "image_version=$(cat VERSION)"
           } >> "$GITHUB_OUTPUT"
 
       # Skip login on pull_request builds — PRs from forks can't see secrets,
@@ -184,3 +188,4 @@ jobs:
           SOURCE_URL: ${{ steps.vars.outputs.source_url }}
           GIT_SHA: ${{ steps.vars.outputs.git_sha }}
           GIT_REF: ${{ steps.vars.outputs.git_ref }}
+          IMAGE_VERSION: ${{ steps.vars.outputs.image_version }}
