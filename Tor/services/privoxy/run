@@ -19,19 +19,15 @@
 # /etc/services.d that exits immediately gets endlessly relaunched by s6,
 # which would spam logs for something that's deliberately turned off.
 #
-# PRIVOXY_TOR_SOCKS_HOST defaults to 127.0.0.1 here, NOT "tor" — this is a
-# behavior change from the old, separate tor-privoxy image, where Tor and
-# Privoxy were different containers on a Compose network and had to be
-# reached by service name. In this merged image both processes share one
-# network namespace, so Privoxy reaches Tor's SOCKS port over loopback.
+# PRIVOXY_TOR_SOCKS_HOST defaults to 127.0.0.1, not a Compose service name:
+# both processes share one network namespace, so Privoxy reaches Tor's
+# SOCKS port over loopback.
 #
 # NOTE on Alpine packaging: the privoxy apk package ships every stock
 # config/action/filter file with a ".new" suffix (default.filter.new,
 # default.action.new, etc.) rather than installing them live, so a fresh
 # container has no plain default.filter/default.action until this script
-# stages them (see the loop before write_config below). This is
-# Alpine-specific — other distros' privoxy packages install these files
-# directly under their real names.
+# stages them (see the loop before write_config below).
 #
 # -----------------------------------------------------------------------
 # Variables
@@ -74,7 +70,7 @@
 # PRIVOXY_TRUSTED_CIDRS    default: (unset)         -> comma-separated
 #                           CIDRs allowed to connect, written as
 #                           `permit-access` lines, e.g.
-#                           "1127.0.0.1/8,192.168.0.0/16". When unset,
+#                           "127.0.0.1/8,192.168.0.0/16". When unset,
 #                           Privoxy's default (accept from wherever
 #                           listen-address binds) applies — restrict this
 #                           in any multi-tenant/shared-network deployment.
@@ -133,23 +129,23 @@ write_config() {
     fi
 }
 
-mkdir -p /etc/privoxy /var/log/privoxy
+# Root owns the config tree so the privoxy user cannot plant a symlink that
+# this root-run script would write through; only the log directory is
+# writable by privoxy. install -d also sets the attributes on an existing
+# directory, so there is no separate chown/chmod pass.
+install -d -o root -g privoxy -m 0750 /etc/privoxy
+install -d -o privoxy -g privoxy -m 0750 /var/log/privoxy
 
-# Only the log dir is writable by privoxy. /etc/privoxy and its files stay
-# root-owned and privoxy-readable, so the privoxy user can't plant a
-# symlink that this root-run script would write through on restart.
-chown -R privoxy:privoxy /var/log/privoxy 2>/dev/null || true
-chown root:privoxy /etc/privoxy
-chmod 750 /etc/privoxy
-# Recursive part tolerates read-only bind-mounted files (e.g. user.action).
-chown -R root:privoxy /etc/privoxy 2>/dev/null || true
-chmod -R g+rX,g-w,o-rwx /etc/privoxy 2>/dev/null || true
-
+# Alpine ships the stock config/action/filter files as *.new. Stage each
+# under its real name with install, not cp: cp creates it root:root, which
+# privoxy cannot read, while install sets owner, group and mode as it
+# writes. Existing files, including bind mounts such as user.action, are
+# left as they are.
 for staged in /etc/privoxy/*.new; do
     [ -e "${staged}" ] || continue
     target="${staged%.new}"
     if [ ! -e "${target}" ] && [ ! -L "${target}" ]; then
-        cp "${staged}" "${target}"
+        install -o root -g privoxy -m 0640 "${staged}" "${target}"
     fi
 done
 
