@@ -41,6 +41,16 @@ cid="$(docker run -d "${CAPS[@]}" \
     -e TORRC_ENABLE_SOCKS=true -e PRIVOXY_ENABLE=true "${IMAGE}")"
 wait_for_procs "${cid}" tor privoxy || fail "tor/privoxy did not start as their own users"
 
+# A process being present proves it started, not that it stayed up: privoxy
+# used to exit straight after start when the staged default.filter was
+# root-owned, and s6's restart hid that from the check above. Ask it to
+# serve its own status page and require a clean start log.
+docker exec "${cid}" curl -sf -x http://127.0.0.1:8118 http://p.p/ >/dev/null \
+    || fail "privoxy did not serve its status page"
+if docker logs "${cid}" 2>&1 | grep -q "Fatal error"; then
+    fail "privoxy logged a fatal error on start"
+fi
+
 perms="$(docker exec "${cid}" stat -c '%n %U:%G %a' /etc/tor /etc/tor/torrc /etc/privoxy /etc/privoxy/config)"
 echo "${perms}"
 expected="/etc/tor root:tor 750
