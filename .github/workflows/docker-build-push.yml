@@ -24,7 +24,7 @@ jobs:
       contents: read
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: shellcheck
         run: |
@@ -32,8 +32,11 @@ jobs:
           shellcheck -s bash -S warning \
             Tor/cont-init.d/* Tor/services/*/run bake.sh .github/scripts/*.sh
 
+      # v2.12.0 predates `ADD --checksum` and stops at "invalid flag", so it
+      # failed the whole file rather than one rule. Pinned by tag and index
+      # digest: a repointed tag can't change what runs in CI.
       - name: hadolint
-        run: docker run --rm -v "$PWD:/w" -w /w hadolint/hadolint:v2.12.0 hadolint Tor/Dockerfile
+        run: docker run --rm -v "$PWD:/w" -w /w hadolint/hadolint:v2.15.1@sha256:32dac94127fd60b7b7e3fbfc65e1383b9b5e25c9bfd7b8536de7a539fe68a12d hadolint Tor/Dockerfile
 
       - name: docker compose config
         run: docker compose -f docker-compose.yml config -q
@@ -48,13 +51,13 @@ jobs:
       contents: read
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
       - name: Build image (load into Docker)
-        uses: docker/bake-action@v7
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7
         with:
           load: true
           set: |
@@ -83,16 +86,10 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
-        with:
-          # docker-bake.hcl's oci_labels() needs a real commit history to
-          # resolve GIT_SHA/GIT_REF meaningfully — default checkout depth
-          # already covers HEAD's SHA, but fetch-depth: 0 leaves room for
-          # a future step that needs `git describe` or tag lookups.
-          fetch-depth: 0
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
       # Derives everything docker-bake.hcl's variables need, from whichever
       # git host is running this workflow — no hardcoded "github.com"
@@ -163,7 +160,7 @@ jobs:
       # secrets, scoped to that self-hosted registry.
       - name: Log in to Container Registry
         if: github.event_name != 'pull_request'
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ${{ steps.vars.outputs.registry_host }}
           username: ${{ github.actor }}
@@ -178,7 +175,7 @@ jobs:
       # HCL variable's default whenever the names match, the only override
       # mechanism Bake has.
       - name: Build and push (docker buildx bake)
-        uses: docker/bake-action@v7
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7
         with:
           push: ${{ github.event_name != 'pull_request' }}
         env:
