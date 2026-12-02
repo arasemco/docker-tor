@@ -17,7 +17,7 @@ Full env var tables are in `references/env-vars.md`. Read that file when a quest
 2. `Tor/cont-init.d/10-firewall`: when `TORRC_ENABLE_FIREWALL=true`, it applies a default-deny iptables and ip6tables ruleset (IPv6 is skipped if unavailable). It must run after 05-ids, because `--uid-owner tor` resolves to a number when the rule is inserted.
 3. `/etc/services.d/{tor,privoxy}/run` (source `Tor/services/*/run`) start in parallel and are restarted independently. If tor crashes, privoxy keeps running and simply gets connection errors until tor is back.
    - **tor/run** writes `/etc/tor/torrc` from the env vars, then runs `exec su-exec tor tor -f /etc/tor/torrc`.
-   - **privoxy/run** sleeps forever when `PRIVOXY_ENABLE=false`, so s6 does not restart-loop it. Otherwise it writes `/etc/privoxy/config` and runs `exec su-exec privoxy privoxy --no-daemon`. Alpine ships the stock privoxy files as `*.new`; the script copies them to their real names if missing.
+   - **privoxy/run** sleeps forever when `PRIVOXY_ENABLE=false`, so s6 does not restart-loop it. Otherwise it writes `/etc/privoxy/config` and runs `exec su-exec privoxy privoxy --no-daemon`. Alpine ships the stock privoxy files as `*.new`; the script installs each under its real name as `root:privoxy` 640, so privoxy can read them on first start.
 
 Both run scripts start as root and drop privileges only at the final `exec`. Everything before that runs as root on every restart, which is why the ownership rules below matter.
 
@@ -26,7 +26,7 @@ Both run scripts start as root and drop privileges only at the final `exec`. Eve
 - **Everything is off by default.** SOCKS, ControlPort, onion service, Privoxy and the firewall all start disabled. With no env vars, Tor runs with `SocksPort 0`.
 - **SOCKS** binds `0.0.0.0:${TORRC_SOCKS_PORT}` (default 9050). The default `SocksPolicy accept private:*,reject *` allows only RFC1918, loopback and link-local clients. Caveat: behind Docker's userland proxy (rootless Docker, Docker Desktop, IPv6 clients reaching an IPv4 container) every client appears to come from the bridge gateway, which is private, so the policy allows it. Publish as `127.0.0.1:9050:9050` on those setups. Set `TORRC_SOCKS_POLICY=""` to emit no policy, which accepts everyone.
 - **ControlPort** is loopback-only, with `CookieAuthentication 1`; the cookie is written in the data directory (`/var/lib/tor/control_auth_cookie`). Binding a non-loopback address requires a password file at `TORRC_CONTROL_PASSWORD_FILE` (default `/run/secrets/tor_control_password`), or startup aborts. The plaintext password is hashed with `tor --hash-password` and never written to torrc. With `TORRC_CONTROL_COOKIE_AUTH=false` and no password, the port has no authentication and a warning is logged.
-- **Onion service** lives in `/var/lib/tor/hidden_service`, and its address is in the `hostname` file there. `TORRC_HS_PORTS="80:10.2.0.2:80,443:10.2.0.2:443"` takes priority over `TORRC_HS_PORT`/`TORRC_HS_TARGET`. Targets must be IP:port, not hostnames, so give the backend a fixed IP. To keep a known address, mount an `hs_ed25519_secret_key` at `/run/secrets/tor_hs_ed25519_secret_key`; it is copied in as the tor user. Tor derives the public key and hostname itself.
+- **Onion service** lives in `/var/lib/tor/hidden_service`, and its address is in the `hostname` file there. `TORRC_HS_PORTS="80:10.2.0.2:80,443:10.2.0.2:80"` takes priority over `TORRC_HS_PORT`/`TORRC_HS_TARGET`. Targets must be IP:port, not hostnames, so give the backend a fixed IP. To keep a known address, mount an `hs_ed25519_secret_key` at `/run/secrets/tor_hs_ed25519_secret_key`; it is copied in as the tor user. Tor derives the public key and hostname itself.
 - **Bridges**: set `TORRC_ENABLE_BRIDGES=true` and put bridge lines in `TORRC_BRIDGE_LINES`, separated by real newlines or a literal `\n`. The `Bridge ` prefix is added for you. The transport is obfs4 via `/usr/bin/lyrebird`.
 - **Node selection**: `TORRC_EXIT_NODES` / `ENTRY_NODES` / `EXCLUDE_NODES` / `EXCLUDE_EXIT_NODES` are written verbatim, e.g. `{us},{de}`. `StrictNodes` defaults to 0.
 - **Privoxy** listens on `127.0.0.1:8118` and forwards via `forward-socks5t` to `127.0.0.1:9050`, so DNS is resolved through Tor. Filters are on and logging is off. Set `PRIVOXY_TRUSTED_CIDRS` whenever the listen address is not loopback.
@@ -49,34 +49,37 @@ The firewall is meant for a sidecar using `network_mode: "service:<tor>"`, typic
 
 ## docker-compose.yml examples
 
-The file is a set of examples; run one service at a time, e.g. `docker compose up tor`.
+The file is a set of examples; run one at a time, e.g. `docker compose up tor` (the hidden-service pair `tor-hs hs-backend` is the one exception).
 
 | Service | Host port | What it shows |
 |---|---|---|
-| `tor` | 9050 | plain SOCKS5 |
+| `tor` | 127.0.0.1:9050 | plain SOCKS5 |
 | `tor-privoxy` | (commented) | SOCKS and Privoxy together |
-| `tor-socks-policy` | 9055 | explicit `TORRC_SOCKS_POLICY` |
-| `tor-locked-down` + `client` | 9080, 127.0.0.1:3010/3011 | firewall plus a hardened Firefox sidecar: PAC file, policies.json, prefs given via `configs:` |
-| `tor-exit-select` | 9060 | ExitNodes / StrictNodes |
-| `tor-bridges` | 9070 | obfs4 bridges (placeholder line) |
-| `tor-hs` | none | multi-port onion service with a secret key; named volumes `tor_etc` and `tor_var` |
+| `tor-socks-policy` | 127.0.0.1:9055 | explicit `TORRC_SOCKS_POLICY` |
+| `tor-locked-down` + `client` | 127.0.0.1:9080, 127.0.0.1:3010/3011 | firewall plus a hardened Firefox sidecar: PAC file, policies.json, prefs given via `configs:` |
+| `tor-exit-select` | 127.0.0.1:9060 | ExitNodes / StrictNodes |
+| `tor-bridges` | 127.0.0.1:9070 | obfs4 bridges (placeholder line) |
+| `tor-hs` + `hs-backend` | none | multi-port onion service; nginx pinned at `10.2.0.2` on a fixed `10.2.0.0/24`; named volumes `tor_etc` and `tor_var` |
+
+Every published port is bound to `127.0.0.1` (the firewall example's noVNC UI included): where Docker's userland proxy rewrites the client address, the default `SocksPolicy` can't tell a remote caller from the bridge gateway.
 
 The browser hardening rationale is in README "Browser hardening": WebRTC off, no proxy bypass, telemetry and captive-portal checks off, DNS prefetch off, geolocation off.
 
 ## Build, versions, CI
 
 - Build with `bash bake.sh` (sets GIT_SHA/GIT_REF), adding `--push` or `--print` as needed. Do not use `docker build` or `compose build` for releases.
-- **`docker-bake.hcl` is the source of truth for versions.** The `ARG` defaults in the Dockerfile can be stale, because bake overrides them. Pinned there: the Alpine base (name, tag, digest), `TOR/NYX/LYREBIRD/PRIVOXY_VERSION` (exact apk versions such as `0.4.9.14-r0`), and `S6_OVERLAY_VERSION` with `S6_SHA256_NOARCH/X86_64/AARCH64`. When bumping s6, update all four from the release's `.sha256` files, in both bake and the Dockerfile ARG defaults.
+- **`docker-bake.hcl` is the source of truth for versions.** The `ARG` defaults in the Dockerfile can be stale, because bake overrides them. Pinned there: the Alpine base (name, tag, digest), `TOR/NYX/LYREBIRD/PRIVOXY_VERSION` (exact apk versions such as `0.4.9.17-r0`), and `S6_OVERLAY_VERSION` with `S6_SHA256_NOARCH/X86_64/AARCH64`. When bumping s6, update all four from the release's `.sha256` files, in both bake and the Dockerfile ARG defaults.
+- The s6 stage downloads both tarballs with curl and checks them against the pinned digests with `sha256sum -c` before extracting either; a wrong digest fails the build.
 - The only platform is `linux/amd64`. The Dockerfile maps only amd64 and arm64 to s6 architectures.
 - Build cache lives at `${REGISTRY}/tor:buildcache` and is written only when `CACHE_WRITE=true`.
-- CI is `.github/workflows/docker-build-push.yml`, with three jobs:
-  - `lint`: shellcheck `-S warning`, hadolint with the ignore list in `.hadolint.yaml`, and `compose config`.
-  - `test`: bake `--load`, then `.github/scripts/smoke-test.sh`, then a Trivy scan that reports without failing.
+- CI is `.github/workflows/docker-build-push.yml`, with three jobs and every action pinned by commit SHA:
+  - `lint`: shellcheck `-S warning`, hadolint `v2.15.1` (image pinned by digest) with the ignore list in `.hadolint.yaml`, and `compose config`.
+  - `test`: bake `--load`, then `.github/scripts/smoke-test.sh` (reduced capabilities, config ownership, privoxy actually serving `http://p.p/`, no fatal start-up error, firewall rules), then a Trivy scan that reports without failing.
   - `build-and-push`: needs both. It pushes only on non-PR events, to ghcr, or to a Gitea registry derived from `github.server_url`.
 
-## Working in a Claude cloud sandbox
+## Working in a restricted sandbox
 
-- The Alpine mirrors and the ghcr blob storage are usually blocked, so the real image can't be built or pulled there. Docker Hub works, but rate-limits.
+- The Alpine mirrors and the ghcr blob storage can be blocked, so the real image may not build or pull there. Docker Hub usually works, but rate-limits.
 - To test a run script without the image, start `debian:bookworm-slim` (it has bash and setpriv). Create the users, add a `su-exec` shim (`exec setpriv --reuid="$u" --regid="$u" --init-groups "$@"`) and stub `tor`/`privoxy` binaries, mount the script read-only, and run it with `bash`. Use `--cap-drop ALL` plus the compose capability set to mirror production.
 - For `ps`/`stat` behaving like Alpine, copy `/bin/busybox` and `/lib/ld-musl-x86_64.so.1` from the cached Alpine base image.
 - Lint locally with `pip install shellcheck-py hadolint-bin` in a venv.
@@ -94,4 +97,4 @@ The browser hardening rationale is in README "Browser hardening": WebRTC off, no
 | example setups, Firefox policies/PAC | `docker-compose.yml` (`configs:` at the bottom) |
 | user-facing docs | `README.md` |
 
-When you change behavior in any of those files, update this skill and `references/env-vars.md` in the same commit so later sessions don't rely on stale facts.
+When you change behavior or a default in any of those files, update this skill and `references/env-vars.md` in the same commit so later sessions don't rely on stale facts.

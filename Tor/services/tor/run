@@ -7,10 +7,7 @@
 # independently-supervised services in this image, the other being
 # services/privoxy/run. If tor crashes, s6 restarts ONLY this service —
 # privoxy (if enabled) keeps running and simply fails to reach Tor's SOCKS
-# port until tor comes back up, rather than the whole container dying and
-# taking privoxy down with it. This is the behavior change from the
-# previous two-image (separate "tor"/"tor-privoxy" targets) design: now
-# it's one image, but the two processes still fail/restart independently.
+# port until tor comes back up.
 #
 # The #!/command/with-contenv shebang is an s6-overlay helper that ensures
 # this script sees the container's full environment (TORRC_* vars set via

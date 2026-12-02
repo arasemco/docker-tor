@@ -25,7 +25,7 @@ Built from Alpine, base image pinned by digest (see
 | Tag | Contents |
 |---|---|
 | `ghcr.io/arasemco/tor:latest` | Latest build off `main` |
-| `ghcr.io/arasemco/tor:<TOR_VERSION>` | Pinned to a specific Tor package version, e.g. `0.4.9.12-r0` |
+| `ghcr.io/arasemco/tor:<TOR_VERSION>` | Pinned to a specific Tor package version, e.g. `0.4.9.17-r0` |
 
 One image, built from [`Tor/Dockerfile`](./Tor/Dockerfile). Tor always
 runs; Privoxy is present in every build but only actually starts when
@@ -40,7 +40,7 @@ docker compose up tor
 Starts a plain SOCKS5 proxy on `localhost:9050`. See [`docker-compose.yml`](./docker-compose.yml)
 for the full set of example services, including exit-node selection
 (`tor-exit-select`), bridges (`tor-bridges`), Tor + Privoxy together
-(`tor-privoxy`), and a hidden-service example (`tor-hs`).
+(`tor-privoxy`), and a hidden-service pair (`tor-hs` with its `hs-backend`).
 
 ## Runtime configuration
 
@@ -316,7 +316,7 @@ builds that from `TORRC_HS_PORTS`:
 ```yaml
 environment:
   TORRC_ENABLE_HS: "true"
-  TORRC_HS_PORTS: "80:10.2.0.2:80,443:10.2.0.2:443"
+  TORRC_HS_PORTS: "80:10.2.0.2:80,443:10.2.0.2:80"
 ```
 
 produces:
@@ -324,8 +324,14 @@ produces:
 ```
 HiddenServiceDir /var/lib/tor/hidden_service
 HiddenServicePort 80 10.2.0.2:80
-HiddenServicePort 443 10.2.0.2:443
+HiddenServicePort 443 10.2.0.2:80
 ```
+
+The target must be an `IP:port` on a network this container can reach —
+Tor does not resolve hostnames there. The `tor-hs` example pairs it with
+`hs-backend`, an nginx container pinned to `10.2.0.2` on a fixed
+`10.2.0.0/24` network; both onion ports point at its plain-HTTP `:80`,
+so change the `443` target to `:443` once that backend terminates TLS.
 
 ### Reusing an onion address (secrets)
 
@@ -413,21 +419,24 @@ list and their defaults.
 ### Bumping the base image
 
 The Alpine base is pinned by digest, not just tag, so upstream can't
-silently repoint it. To bump:
+silently repoint it. To bump, pull the new tag and update
+`ALPINE_BASE.tag`/`.digest` in `docker-bake.hcl`:
 
 ```bash
-docker pull alpine:edge --platform linux/amd64
-docker inspect --format='{{index .RepoDigests 0}}' alpine:edge
+TAG=3.24.1        # the tag you are moving to
+docker pull "alpine:${TAG}" --platform linux/amd64
+docker inspect --format='{{index .RepoDigests 0}}' "alpine:${TAG}"
 ```
-
-and update `ALPINE_BASE.digest` in `docker-bake.hcl`.
 
 ### Bumping package versions
 
 `TOR_VERSION`, `NYX_VERSION`, `LYREBIRD_VERSION`, and `PRIVOXY_VERSION` in
 `docker-bake.hcl` select exact `apk` package versions at build time. Bump
-them there.
-Or `docker run --rm alpine:edge sh -c "apk update && apk policy tor nyx lyrebird privoxy"`
+them there. To see what the pinned base currently offers:
+
+```bash
+docker run --rm alpine:3.24.1 sh -c "apk update && apk policy tor nyx lyrebird privoxy"
+```
 
 ### Bumping s6-overlay
 
@@ -463,10 +472,8 @@ order, before starting any `services.d` service — so `10-firewall`
 always finishes applying its ruleset before Tor or Privoxy gets a chance
 to open a connection. Once running, if Tor crashes, s6 restarts only
 Tor; Privoxy is unaffected (it just can't reach the SOCKS port until Tor
-is back). If Privoxy crashes, only Privoxy restarts. This replaces an
-earlier two-image design where Tor and Privoxy were separate containers
-— now they're one image, with Privoxy toggled on/off via
-`PRIVOXY_ENABLE`, but each process still fails and restarts on its own.
+is back). If Privoxy crashes, only Privoxy restarts. Privoxy is toggled
+on/off via `PRIVOXY_ENABLE`; each process fails and restarts on its own.
 
 ## CI
 
@@ -486,7 +493,7 @@ at runtime rather than hardcoded.
 ```
 .
 ├── Tor/
-│   ├── Dockerfile           # single stage: packages + s6-overlay install
+│   ├── Dockerfile           # s6 fetch stage + final image stage
 │   ├── cont-init.d/
 │   │   └── 10-firewall      # applies outbound firewall before services.d starts, if TORRC_ENABLE_FIREWALL=true
 │   └── services/
@@ -495,6 +502,8 @@ at runtime rather than hardcoded.
 ├── docker-bake.hcl       # build definition (target, labels, base pin)
 ├── bake.sh               # wraps buildx bake, injects GIT_SHA/GIT_REF
 ├── docker-compose.yml    # example services: SOCKS5, socks-policy, locked-down firewall, exit-node select, bridges, tor+privoxy, hidden service
+├── .agent/skills/docker-tor/  # project knowledge for agents: SKILL.md + env var tables
+├── AGENTS.md             # agent orientation: repo rules + pointer to the skill
 └── .github/workflows/    # CI: build + push via buildx bake
 ```
 
