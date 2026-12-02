@@ -4,14 +4,12 @@
 #   bash bake.sh --push         # ...and pushes it to REGISTRY
 #   docker compose up tor       # run it
 #
-# ONE image now runs both Tor and (optionally) Privoxy, supervised
+# ONE image runs both Tor and (optionally) Privoxy, supervised
 # independently by s6-overlay — see Tor/Dockerfile and
-# Tor/services/{tor,privoxy}/run. This replaces the previous separate
-# "tor" + "tor-privoxy" images: Privoxy is now PRIVOXY_ENABLE, a runtime
-# toggle on the same image, not a second container to run. If tor
-# crashes, s6 restarts only tor inside the container; privoxy (if
-# enabled) keeps running and just fails to reach the SOCKS port until
-# tor's back up.
+# Tor/services/{tor,privoxy}/run. Privoxy is the PRIVOXY_ENABLE runtime
+# toggle on that image, not a second container. If tor crashes, s6
+# restarts only tor inside the container; privoxy (if enabled) keeps
+# running and just fails to reach the SOCKS port until tor's back up.
 #
 # SOCKS5, ControlPort, Hidden Service, exit/entry node selection, and
 # bridges are all runtime toggles (the "tor" s6 service writes torrc from
@@ -24,7 +22,7 @@
 # same container, not over a Compose network by service name.
 #
 # Multi-port hidden service: TORRC_HS_PORTS is a comma-separated list of
-# "<virtport>:<target>" pairs, e.g. "80:10.2.0.2:80,443:10.2.0.2:443" —
+# "<virtport>:<target>" pairs, e.g. "80:10.2.0.2:80,443:10.2.0.2:80" —
 # see the "tor-hs" example service below. TORRC_HS_PORT/TORRC_HS_TARGET
 # (singular) still work as shorthand for a single port; TORRC_HS_PORTS
 # takes priority when both are set.
@@ -99,7 +97,12 @@ services:
       TORRC_CONTROL_PORT: "9051"
       PRIVOXY_ENABLE: "false"
     ports:
-      - "9050:9050"
+      # Loopback by default: where Docker forwards a published port through
+      # its userland proxy (rootless Docker, Docker Desktop), every client
+      # appears to Tor as the private bridge gateway, so the default
+      # SocksPolicy would accept remote callers too. Drop the 127.0.0.1:
+      # prefix only if this proxy is meant to be reachable from outside.
+      - "127.0.0.1:9050:9050"
       # ControlPort: loopback-only by default. To publish it, also set
       # TORRC_ENABLE_CONTROL=true, TORRC_CONTROL_ADDRESS=0.0.0.0 and mount
       # the tor_control_password secret (see "secrets:" below):
@@ -152,7 +155,7 @@ services:
       TORRC_SOCKS_POLICY: "accept 10.0.0.0/8,accept 172.16.0.0/12,accept 192.168.0.0/16,reject *"
       PRIVOXY_ENABLE: "false"
     ports:
-      - "9055:9050"
+      - "127.0.0.1:9055:9050"
     volumes:
       - ./data/tor-socks-policy:/var/lib/tor
 
@@ -204,7 +207,7 @@ services:
       TORRC_FIREWALL_ALLOW_INBOUND_PORTS: "9050,3000,3001"
       PRIVOXY_ENABLE: "false"
     ports:
-      - "9080:9050"
+      - "127.0.0.1:9080:9050"
       # The browser's noVNC UI has no login unless the client sets
       # CUSTOM_USER/PASSWORD, so it is published on loopback only. To
       # reach it from another machine, set those on "client" first, then
@@ -256,7 +259,7 @@ services:
       TORRC_STRICT_NODES: "true"
       PRIVOXY_ENABLE: "false"
     ports:
-      - "9060:9050"
+      - "127.0.0.1:9060:9050"
     volumes:
       - ./data/tor-exit-select:/var/lib/tor
 
@@ -281,7 +284,7 @@ services:
         obfs4 192.0.2.1:443 0000000000000000000000000000000000000A cert=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA iat-mode=0
       PRIVOXY_ENABLE: "false"
     ports:
-      - "9070:9050"
+      - "127.0.0.1:9070:9050"
     volumes:
       - ./data/tor-bridges:/var/lib/tor
 
@@ -289,21 +292,44 @@ services:
   # from a Docker secret. Onion routing needs no host `ports:` mapping —
   # traffic reaches the service over the Tor network, not a published
   # port — so nothing is exposed to the host here.
+  #
+  # Tor only accepts IP:port targets (never hostnames), so the backend
+  # below gets a fixed address on the shared network. "hs-backend" is a
+  # static nginx page, so the example runs with no setup:
+  #   docker compose up tor-hs hs-backend
   tor-hs:
     image: ghcr.io/arasemco/tor:latest
     <<: *tor-hardening
     restart: unless-stopped
     environment:
       TORRC_ENABLE_HS: "true"
-      TORRC_HS_PORTS: "80:10.2.0.2:80,443:10.2.0.2:443"
+      # 443 maps to the backend's plain-HTTP port: point it at :443 once
+      # the backend itself terminates TLS.
+      TORRC_HS_PORTS: "80:10.2.0.2:80,443:10.2.0.2:80"
       PRIVOXY_ENABLE: "false"
-    secrets:
-      - tor_hs_ed25519_secret_key
+    # Commented out so the example starts with no preparation: Tor then
+    # generates a key on first start and the tor_var volume keeps it. Point
+    # this at a real key (see "secrets:" below) to reuse a known address.
+    #secrets:
+    #  - tor_hs_ed25519_secret_key
     volumes:
       - tor_etc:/etc/tor
       - tor_var:/var/lib/tor
+    depends_on:
+      - hs-backend
     networks:
       - frontend
+
+  hs-backend:
+    image: docker.io/library/nginx:1.30.8-alpine3.24@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
+    restart: unless-stopped
+    configs:
+      - source: tor_hs_index
+        target: /usr/share/nginx/html/index.html
+        mode: 0444
+    networks:
+      frontend:
+        ipv4_address: 10.2.0.2
 
 volumes:
   tor_etc:
@@ -311,6 +337,11 @@ volumes:
 
 networks:
   frontend:
+    # Fixed subnet so hs-backend can hold 10.2.0.2 — the hidden service
+    # target must be an IP:port, not a service name.
+    ipam:
+      config:
+        - subnet: 10.2.0.0/24
 
 secrets:
   # Plaintext control password, read from TORRC_CONTROL_PASSWORD_FILE
@@ -322,6 +353,15 @@ secrets:
     file: /path/to/onion/keys/folder/hs_ed25519_secret_key
 
 configs:
+  # Backend for the "tor-hs" example, so the onion address has something
+  # to answer on ports 80/443 instead of a dead 10.2.0.2.
+  tor_hs_index:
+    content: |
+      <!doctype html>
+      <title>docker-tor hidden service</title>
+      <h1>Hello over Tor</h1>
+      <p>Served by hs-backend and published through the tor-hs onion service.</p>
+
   tor_locked_down_proxy_pac:
     content: |
       function FindProxyForURL(url, host) {
